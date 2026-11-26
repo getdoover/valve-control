@@ -4,7 +4,12 @@ from pydoover import config
 from pydoover.config import ApplicationDefaultOpen, ApplicationPosition
 from pydoover.processor import ManySubscriptionConfig, ScheduleConfig
 
-from .model import LATCHED, TIMED, Valve, build_valve
+from .model import LATCHED, TIMED, Valve, build_valves
+
+AUTO_PATH_HELP = (
+    "Leave blank to use this input's automatic address, which the edge bridge fills in. "
+    "Or give a message path, e.g. '$io_state.x'."
+)
 
 
 class ValveConfig(config.Object):
@@ -23,10 +28,11 @@ class ValveConfig(config.Object):
     state_path = config.String(
         "State Input Path",
         name="state_path",
-        default="$io_state.valve_1",
+        default="",
         description=(
-            "Message path of the valve's reported state: '$channel.path.to.value'. "
-            "Truthy (true, 1, 'open', 'on') is open; falsy (false, 0, 'closed', 'off') is closed."
+            "The valve's reported state. "
+            + AUTO_PATH_HELP
+            + " Truthy (true, 1, 'open', 'on') is open; falsy (false, 0, 'closed', 'off') is closed."
         ),
     )
     position_path = config.String(
@@ -34,8 +40,9 @@ class ValveConfig(config.Object):
         name="position_path",
         default="",
         description=(
-            "Optional message path of the valve's position, 0-100 %. Leave empty if it "
-            "only reports open/closed. With no state input, a position above 0 counts as open."
+            "The valve's position, 0-100 %, if it reports one. "
+            + AUTO_PATH_HELP
+            + " Position only shows on the page once a value has arrived."
         ),
     )
     mode = config.Enum(
@@ -148,10 +155,10 @@ class ValveControlConfig(config.Schema):
     position = ApplicationPosition(default=30, position=10)
     default_open = ApplicationDefaultOpen(default=True, position=11)
 
-    def valve_list(self) -> list[Valve]:
-        taken: set[str] = set()
-        valves = []
-        for index, element in enumerate(self.valves.elements):
+    def valve_list(self, app_key: str | None = None) -> list[Valve]:
+        """The configured valves; `app_key` gives blank input paths their automatic address."""
+        raws = []
+        for element in self.valves.elements:
             raw = {}
             for attr in (
                 "name",
@@ -166,8 +173,8 @@ class ValveControlConfig(config.Schema):
                     raw[attr] = getattr(element, attr).value
                 except (AttributeError, ValueError):
                     raw[attr] = None
-            valves.append(build_valve(index, raw, taken))
-        return valves
+            raws.append(raw)
+        return build_valves(raws, app_key)
 
 
 def export():

@@ -7,7 +7,7 @@
 [![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](https://github.com/getdoover/valve-control)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/getdoover/valve-control/blob/main/LICENSE)
 
-[Getting Started](#getting-started) • [Configuration](#configuration) • [Channels](#channels) • [Need Help?](#need-help)
+[Getting Started](#getting-started) • [Configuration](#configuration) • [Input addresses](#input-addresses) • [Channels](#channels) • [Need Help?](#need-help)
 
 <br/>
 
@@ -37,8 +37,9 @@ Key capabilities:
 ## Getting Started
 
 1. Install **Valve Control** on the device whose channels carry the valves' state.
-2. Add a **Valve** for each output: its name, the target id the edge controller knows it
-   by, and the message path of its reported state.
+2. Add a **Valve** for each output: its name and the target id the edge controller knows it
+   by. Leave the input paths blank to use their automatic addresses (see
+   [Input addresses](#input-addresses)).
 3. Point the edge controller at the **Command Channel** (`io_commands`) and the
    **Settings Channel** (`control_settings`) described below.
 
@@ -66,8 +67,8 @@ Each **Valve**:
 |---------|-----|-------------|---------|
 | **Name** | `name` | Shown on the panel, e.g. `Flood Gate 1` | `Valve 1` |
 | **Target ID** | `target` | The output id sent in each command's `target` | `valve_1` |
-| **State Input Path** | `state_path` | Message path of the reported state, `$channel.path.to.value`. Truthy (`true`, `1`, `"open"`, `"on"`) is open; falsy (`false`, `0`, `"closed"`, `"off"`) is closed | `$io_state.valve_1` |
-| **Position Input Path** | `position_path` | Optional message path of the position, 0-100 %. With no state input, a position above 0 counts as open | empty |
+| **State Input Path** | `state_path` | The reported state. Blank uses the automatic address; or a message path, e.g. `$io_state.valve_1`. Truthy (`true`, `1`, `"open"`, `"on"`) is open; falsy (`false`, `0`, `"closed"`, `"off"`) is closed | blank |
+| **Position Input Path** | `position_path` | The position, 0-100 %, if the valve reports one. Blank uses the automatic address; or a message path | blank |
 | **Mode** | `mode` | `Timed` or `Latched` | `Timed` |
 | **Default Open Duration (min)** | `default_open_min` | Timed: the duration offered when opening | `30` |
 | **Max Open Duration (min)** | `max_open_min` | The longest a timed open may be, and how long either mode may stay open before a notification; 0 for no limit | `240` |
@@ -75,12 +76,29 @@ Each **Valve**:
 Readings are taken from messages on the subscribed channels; a message without a valve's
 path leaves that valve as it was. Keep every input path's channel in **Subscription**.
 
+### Input addresses
+
+Each input has a fixed point id. Leave its path blank and the app reads it from its
+automatic address, `$io_state.<APP_KEY>.<point id>`, which the edge bridge fills in. So a
+reading is wired up in one place, on the edge, and the paths here can stay blank.
+
+| Input | Point id | Kind | Automatic address (app key `valve_control_1`) |
+|-------|----------|------|------------------------------------------------|
+| A valve's reported state | its Target ID, e.g. `flood_gate_1` | output | `$io_state.valve_control_1.flood_gate_1` |
+| A valve's position | Target ID + `_position`, e.g. `flood_gate_1_position` | input | `$io_state.valve_control_1.flood_gate_1_position` |
+
+An explicit path, like `$io_state.gate_1`, is used as given instead.
+
+The position row stays off the page until a position value has arrived at its automatic
+address, then shows from then on. A position given by an explicit path always shows. Until
+a valve's state input has reported, a position above 0 counts as open.
+
 ### The page
 
 Each valve has a panel with:
 
 - **State** -- Open, Closed, or Unknown before the first reading (also in the panel header)
-- **Position** -- when a position input is configured
+- **Position** -- once the valve has reported a position, or when a position path is given
 - **Closes** -- for a confirmed timed open, a countdown to when the edge is due to close it
 - **Last Changed** -- when the reported state last changed
 - **Last Command** -- the last command and what became of it (sent, accepted, confirmed, rejected, not confirmed)
@@ -139,10 +157,35 @@ Per valve, prefixed with its key (its target id made lower-case, e.g. `flood_gat
 | `<key>_last_changed` | When the reported state last changed (ms since epoch) |
 | `<key>_pending` | `open` / `close` while a command awaits confirmation, else `null` |
 | `<key>_open_until` | When a confirmed timed open is due to close (ms since epoch) |
-| `<key>_position` | Reported position (%), when configured |
+| `<key>_position` | Reported position (%) |
 | `<key>_last_command` | The last command and its outcome |
 
-And `open_count`: how many valves report open (`null` before any reading).
+And:
+
+| Tag | Description |
+|-----|-------------|
+| `open_count` | How many valves report open (`null` before any reading) |
+| `io_points` | Every input this install reads, and where (below) |
+
+#### `io_points`
+
+Written on every deployment and schedule check, only when it changes. The edge bridge
+reads it to know which values to fill in, and where. Outputs come first, then inputs, each
+in config order:
+
+```json
+{"version": 1, "points": [
+  {"id": "flood_gate_1", "label": "Flood Gate 1", "kind": "output",
+   "path": "$io_state.valve_control_1.flood_gate_1", "auto": true},
+  {"id": "flood_gate_1_position", "label": "Flood Gate 1 position", "kind": "input",
+   "path": "$io_state.valve_control_1.flood_gate_1_position", "auto": true}
+]}
+```
+
+- `kind`: `output` is a valve: commands to it use `target` equal to `id`, and its reported
+  state arrives on `path`. `input` is read-only.
+- `path`: where the app reads the value. `auto`: whether that is the automatic address.
+- `label`: the valve's name, in plain words.
 
 ### Notifications
 

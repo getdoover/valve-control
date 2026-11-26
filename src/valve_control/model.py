@@ -42,6 +42,10 @@ _CLOSED_WORDS = {
 
 _KEY_RE = re.compile(r"[^a-z0-9]+")
 
+# The channel every automatic input address is on.
+AUTO_CHANNEL = "io_state"
+IO_POINTS_VERSION = 1
+
 
 # --------------------------------------------------------------------------- paths
 
@@ -77,6 +81,29 @@ def parse_message_path(value: Any) -> tuple[str, list[str]] | None:
             f"Message path {path!r} needs both a channel and a value path."
         )
     return channel, parts
+
+
+def auto_path(app_key: str | None, point_id: str | None) -> str | None:
+    """An input's automatic address: '$io_state.<app key>.<point id>'.
+
+    None when either part is missing (no app key yet, or no target id to name the
+    point by), since then there is no address to read.
+    """
+    if not app_key or not point_id:
+        return None
+    return f"${AUTO_CHANNEL}.{app_key}.{point_id}"
+
+
+def resolve_path(
+    value: Any, app_key: str | None, point_id: str | None
+) -> tuple[str | None, bool]:
+    """The message path an input is read from, and whether it is automatic.
+
+    A blank path means the input's automatic address; an explicit one is used as given.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return auto_path(app_key, point_id), True
+    return value.strip() if isinstance(value, str) else value, False
 
 
 def extract_path_value(data: Any, path: list[str]) -> Any:
@@ -160,7 +187,21 @@ class Valve:
     max_open_min: float = 0.0
     state_path: tuple[str, list[str]] | None = None
     position_path: tuple[str, list[str]] | None = None
+    # The paths as read ('$channel.path'), and whether each is the automatic address.
+    state_path_text: str | None = None
+    position_path_text: str | None = None
+    state_auto: bool = False
+    position_auto: bool = False
     config_errors: list[str] = field(default_factory=list)
+
+    @property
+    def state_point_id(self) -> str:
+        """The output's point id: its target id, where its reported state arrives."""
+        return self.target
+
+    @property
+    def position_point_id(self) -> str:
+        return f"{self.target}_position" if self.target else ""
 
     @property
     def timed(self) -> bool:
@@ -168,11 +209,7 @@ class Valve:
 
     @property
     def default_open_s(self) -> int | None:
-        return (
-            round(self.default_open_min * 60)
-            if self.default_open_min > 0
-            else None
-        )
+        return round(self.default_open_min * 60) if self.default_open_min > 0 else None
 
     @property
     def max_open_s(self) -> int | None:
@@ -187,8 +224,13 @@ def _number(value: Any, default: float) -> float:
     return default if math.isnan(number) else number
 
 
-def build_valve(index: int, raw: dict[str, Any], taken: set[str]) -> Valve:
-    """One valve from its config values (a plain dict, so tests needn't build a Schema)."""
+def build_valve(
+    index: int, raw: dict[str, Any], taken: set[str], app_key: str | None = None
+) -> Valve:
+    """One valve from its config values (a plain dict, so tests needn't build a Schema).
+
+    `app_key` gives blank input paths their automatic address.
+    """
     target = str(raw.get("target") or "").strip()
     name = str(raw.get("name") or "").strip() or f"Valve {index + 1}"
     mode = raw.get("mode") if raw.get("mode") in (TIMED, LATCHED) else TIMED
@@ -202,12 +244,15 @@ def build_valve(index: int, raw: dict[str, Any], taken: set[str]) -> Valve:
     )
     if not target:
         valve.config_errors.append("no target id is set, so commands can't be sent")
-    for attr, label in (
-        ("state_path", "state input"),
-        ("position_path", "position input"),
+    for attr, label, point_id in (
+        ("state_path", "state input", valve.state_point_id),
+        ("position_path", "position input", valve.position_point_id),
     ):
+        text, auto = resolve_path(raw.get(attr), app_key, point_id)
+        setattr(valve, f"{attr}_text", text)
+        setattr(valve, attr.replace("_path", "_auto"), auto)
         try:
-            setattr(valve, attr, parse_message_path(raw.get(attr)))
+            setattr(valve, attr, parse_message_path(text))
         except ValueError as e:
             valve.config_errors.append(f"{label}: {e}")
     if valve.state_path is None and valve.position_path is None:
@@ -220,6 +265,53 @@ def build_valve(index: int, raw: dict[str, Any], taken: set[str]) -> Valve:
     ):
         valve.default_open_min = valve.max_open_min
     return valve
+
+
+def build_valves(raws: list[dict[str, Any]], app_key: str | None = None) -> list[Valve]:
+    """Every configured valve, in config order. A repeated target id is flagged."""
+    taken: set[str] = set()
+    valves = [build_valve(i, raw, taken, app_key) for i, raw in enumerate(raws)]
+    seen: set[str] = set()
+    for valve in valves:
+        if valve.target and valve.target in seen:
+            valve.config_errors.append(
+                f"target id {valve.target!r} is already used by another valve"
+            )
+        seen.add(valve.target)
+    return valves
+
+
+def io_points(valves: list[Valve]) -> dict[str, Any]:
+    """The `io_points` tag: every input this install reads, and where.
+
+    Outputs (each valve's reported state, at its target id) first, then inputs (each
+    valve's position), both in config order. A valve with no target id has no point id,
+    and a repeated id is listed once.
+    """
+    outputs, inputs, ids = [], [], set()
+
+    def add(into, point_id, label, kind, path, auto):
+        if not point_id or point_id in ids or not path:
+            return
+        ids.add(point_id)
+        into.append(
+            {"id": point_id, "label": label, "kind": kind, "path": path, "auto": auto}
+        )
+
+    for v in valves:
+        add(
+            outputs, v.state_point_id, v.name, "output", v.state_path_text, v.state_auto
+        )
+    for v in valves:
+        add(
+            inputs,
+            v.position_point_id,
+            f"{v.name} position",
+            "input",
+            v.position_path_text,
+            v.position_auto,
+        )
+    return {"version": IO_POINTS_VERSION, "points": outputs + inputs}
 
 
 # --------------------------------------------------------------------------- status
@@ -241,6 +333,21 @@ class Status:
     last_command: str | None = None
     timeout_notified: bool = False
     overrun_notified: bool = False
+    # Whether a value has ever arrived at the state / position input. An automatic
+    # position input stays out of sight until one has.
+    state_seen: bool = False
+    position_seen: bool = False
+
+
+def position_hidden(valve: "Valve", status: Status) -> bool:
+    """Hide the position row while there is nothing it could show.
+
+    An explicit position input always shows. An automatic one looks exactly like no
+    position input until a value has arrived for it, and shows from then on.
+    """
+    if valve.position_path is None:
+        return True
+    return valve.position_auto and not status.position_seen
 
 
 @dataclass
@@ -282,6 +389,46 @@ def describe_command(verb: str, duration_s: int | None, labels: Labels) -> str:
     if verb == OPEN and duration_s:
         return f"{labels.open} for {fmt_minutes(duration_s)}"
     return labels.verb(verb)
+
+
+@dataclass
+class Reading:
+    """What one message said about one valve."""
+
+    state_raw: Any = None
+    position_raw: Any = None
+    is_open: bool | None = None
+    position: float | None = None
+
+    @property
+    def found(self) -> bool:
+        return self.state_raw is not None or self.position_raw is not None
+
+
+def read_message(valve: Valve, status: Status, channel: str, data: Any) -> Reading:
+    """Pick this valve's state and position out of a message on `channel`.
+
+    Marks the inputs as seen. A position above 0 counts as open when the valve has no
+    state input of its own: no path at all, or an automatic one that has never had a
+    value.
+    """
+    reading = Reading()
+    if valve.state_path and valve.state_path[0] == channel:
+        reading.state_raw = extract_path_value(data, valve.state_path[1])
+        reading.is_open = reading_is_open(reading.state_raw)
+        if reading.state_raw is not None:
+            status.state_seen = True
+    if valve.position_path and valve.position_path[0] == channel:
+        reading.position_raw = extract_path_value(data, valve.position_path[1])
+        reading.position = reading_number(reading.position_raw)
+        if reading.position_raw is not None:
+            status.position_seen = True
+    no_state_input = valve.state_path is None or (
+        valve.state_auto and not status.state_seen
+    )
+    if reading.is_open is None and reading.position is not None and no_state_input:
+        reading.is_open = reading.position > 0
+    return reading
 
 
 def apply_reading(

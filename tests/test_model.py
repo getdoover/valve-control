@@ -266,6 +266,8 @@ def test_settings_payload_shape():
         (Status(state=OPEN, problem="Close was rejected"), True, True),
     ],
 )
-def test_controls_offer_the_action_that_changes_the_state(status, show_open, show_close):
+def test_controls_offer_the_action_that_changes_the_state(
+    status, show_open, show_close
+):
     shown = model.controls(status)
     assert (shown.show_open, shown.show_close) == (show_open, show_close)

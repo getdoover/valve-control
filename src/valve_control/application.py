@@ -1,7 +1,9 @@
 """Valve Control: a remote control for on/off valves and gates.
 
 Readings arrive as messages on subscribed channels and are read at each valve's
-configured message path. The page's controls arrive on ui_cmds and go out as commands on
+message path: the configured one, or the input's automatic address
+'$io_state.<app key>.<point id>' when it is left blank. The `io_points` tag lists
+every input and where it is read, for the edge bridge. The page's controls arrive on ui_cmds and go out as commands on
 the Command Channel. The valves' modes and durations are written to the Settings Channel
 for the edge controller to enforce. A schedule checks for unconfirmed commands and
 over-long opens between readings.
@@ -47,7 +49,9 @@ class ValveControlApplication(Application):
     notifications: ValveControlNotifications
 
     async def setup(self):
-        self.valves = self.config.valve_list() if self.config is not None else []
+        self.valves = (
+            self.config.valve_list(self.app_key) if self.config is not None else []
+        )
         self.labels = model.Labels(
             open=self._str("open_label", "Open"),
             closed=self._str("closed_label", "Closed"),
@@ -113,6 +117,9 @@ class ValveControlApplication(Application):
             tag_name(valve.key, "open_until_hidden"),
             not (status.state == model.OPEN and status.open_until is not None),
         )
+        await self._set(
+            tag_name(valve.key, "position_hidden"), model.position_hidden(valve, status)
+        )
         shown = model.controls(status)
         await self._set(tag_name(valve.key, "open_hidden"), not shown.show_open)
         await self._set(tag_name(valve.key, "close_hidden"), not shown.show_close)
@@ -138,6 +145,7 @@ class ValveControlApplication(Application):
                 known += 1
                 open_count += status.state == model.OPEN
         await self._set("open_count", open_count if known else None)
+        await self._set("io_points", model.io_points(self.valves))
 
     # ------------------------------------------------------------------ events
 
@@ -161,35 +169,29 @@ class ValveControlApplication(Application):
                     statuses[valve.key] = status
 
         for valve in self.valves:
-            is_open, position = self._read(valve, channel, data)
-            if is_open is None and position is None:
-                continue
             status = statuses.get(valve.key) or self._load(valve)
-            model.apply_reading(status, is_open, position, self.now, self.labels)
+            reading = model.read_message(valve, status, channel, data)
+            if not reading.found:
+                continue
+            if reading.state_raw is not None and reading.is_open is None:
+                log.warning(
+                    "%s: state %r is neither open nor closed; ignored",
+                    valve.name,
+                    reading.state_raw,
+                )
+            if reading.position_raw is not None and reading.position is None:
+                log.warning(
+                    "%s: position %r is not a number; ignored",
+                    valve.name,
+                    reading.position_raw,
+                )
+            model.apply_reading(
+                status, reading.is_open, reading.position, self.now, self.labels
+            )
             statuses[valve.key] = status
 
         # ui_cmds and other channels' messages still give the timers a look.
         await self._check_all(statuses)
-
-    def _read(
-        self, valve: model.Valve, channel: str, data
-    ) -> tuple[bool | None, float | None]:
-        is_open = position = None
-        if valve.state_path and valve.state_path[0] == channel:
-            raw = model.extract_path_value(data, valve.state_path[1])
-            is_open = model.reading_is_open(raw)
-            if raw is not None and is_open is None:
-                log.warning(
-                    "%s: state %r is neither open nor closed; ignored", valve.name, raw
-                )
-        if valve.position_path and valve.position_path[0] == channel:
-            raw = model.extract_path_value(data, valve.position_path[1])
-            position = model.reading_number(raw)
-            if raw is not None and position is None:
-                log.warning("%s: position %r is not a number; ignored", valve.name, raw)
-            elif position is not None and valve.state_path is None:
-                is_open = position > 0
-        return is_open, position
 
     # ------------------------------------------------------------------ settings
 

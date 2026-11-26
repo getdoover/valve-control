@@ -29,7 +29,7 @@ class ValveControlUI(ui.UI):
             return
         open_label = self.config.open_label.value or "Open"
         close_label = self.config.close_label.value or "Close"
-        for index, valve in enumerate(self.config.valve_list()):
+        for index, valve in enumerate(self.config.valve_list(self.app_key)):
             self.add_element(self._panel(valve, index, open_label, close_label))
 
     def _tag(self, valve: Valve, field: str):
@@ -60,6 +60,7 @@ class ValveControlUI(ui.UI):
                     units="%",
                     precision=0,
                     name=element_name(k, "position"),
+                    hidden=self._tag(valve, "position_hidden"),
                     position=3,
                 )
             )
