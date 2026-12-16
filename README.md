@@ -56,7 +56,7 @@ Until the first reading arrives each valve shows **Unknown**, and nothing is not
 | **Confirmation Timeout (s)** | `confirm_timeout_s` | How long a command may wait for the reported state before it is flagged; 0 never flags | `300` |
 | **Command Channel** | `command_channel` | Where commands are published | `io_commands` |
 | **Settings Channel** | `settings_channel` | Whose aggregate receives the valves' settings | `control_settings` |
-| **Subscription** | `dv_proc_subscriptions` | Channels that invoke the app | `["io_state", "ui_cmds", "io_commands"]` |
+| **Subscription** | `dv_proc_subscriptions` | Channels that invoke the app | `["io_state:onmessagecreate", "ui_cmds", "io_commands"]` |
 | **Schedule** | `dv_proc_schedules` | How often timeouts are checked between readings | `rate(5 minutes)` |
 | **Position** | `dv_app_position` | Hidden. Where the app sits on the device page; smaller is higher | `30` |
 | **Default Open** | `dv_app_default_open` | Hidden. Whether the app's panel starts expanded | `true` |
