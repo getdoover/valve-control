@@ -135,7 +135,7 @@ class ValveControlConfig(config.Schema):
         position=7,
     )
     subscription = ManySubscriptionConfig(
-        default=["io_state", "ui_cmds", "io_commands"],
+        default=["io_state:onmessagecreate", "ui_cmds", "io_commands"],
         required=True,
         description=(
             "Channels that invoke this app: those of the input paths, ui_cmds for the "
